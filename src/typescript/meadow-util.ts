@@ -51,27 +51,43 @@ export class MeadowUtil
 		this.UtilPath = path.join(extPath, 'src', 'csharp', 'bin', debugOrRelease, 'net8.0', 'meadow-debugging.dll');
 	}
 
-	async RunCommand<TResult>(cmd: string, args: string[] = null)
+	async RunCommand<TResult>(cmd: string, args: string[] = null, timeoutMs: number = 20000)
 	{
-		
 		var stdargs = [`util`, `-c=${cmd}`];
-		
+
 		if (args && args.length > 0)
 		{
-			for (var a in args)
+			for (const a of args)
 				stdargs.push(a);
 		}
 
 		var proc: any;
 
-		//if (this.isUnix)
-			proc = await execa('dotnet', [ this.UtilPath ].concat(stdargs));
-		//else
-			//proc = await execa(this.UtilPath, stdargs);
+		try {
+			proc = await execa('dotnet', [ this.UtilPath ].concat(stdargs), { timeout: timeoutMs });
+		} catch (e) {
+			// execa errors carry a short readable message (exit code, timeout, command not found)
+			throw new Error(`The Meadow helper '${cmd}' failed: ${e.shortMessage ?? e.message}`);
+		}
 
-		var txt = proc['stdout'];
+		var txt = (proc['stdout'] ?? '').trim();
 
-		return JSON.parse(txt) as CommandResponse<TResult>;
+		if (!txt) {
+			throw new Error(`The Meadow helper '${cmd}' returned no output${proc['stderr'] ? ': ' + proc['stderr'] : ''}`);
+		}
+
+		var parsed: CommandResponse<TResult>;
+		try {
+			parsed = JSON.parse(txt) as CommandResponse<TResult>;
+		} catch (e) {
+			throw new Error(`The Meadow helper '${cmd}' returned something unreadable: ${txt.substring(0, 200)}`);
+		}
+
+		if (parsed.error) {
+			throw new Error(`The Meadow helper '${cmd}' reported: ${parsed.error}`);
+		}
+
+		return parsed;
 	}
 
 	public async GetDevices()
