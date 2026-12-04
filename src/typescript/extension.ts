@@ -10,6 +10,7 @@ import * as path from 'path';
 import { MeadowProjectManager } from "./meadow-project-manager";
 import { MeadowConfigurationProvider } from "./meadow-configuration";
 import { MeadowBuildTaskProvider } from './meadow-build-task';
+import { MeadowUtil } from './meadow-util';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import * as nls from 'vscode-nls';
 
@@ -31,6 +32,10 @@ export function activate(context: vscode.ExtensionContext) {
 	context.subscriptions.push(vscode.commands.registerCommand(
 		'extension.meadow.startSession',
 		config => startSession(config)));
+
+	// Start the adapter with a log file of its own: VS Code throws away the adapter's stderr, so without this
+	// there is nothing to look at when a session misbehaves.
+	context.subscriptions.push(vscode.debug.registerDebugAdapterDescriptorFactory('meadow', new MeadowDebugAdapterFactory(context)));
 
 	const provider = new MeadowConfigurationProvider(context);
 	context.subscriptions.push(vscode.debug.registerDebugConfigurationProvider('meadow', provider, vscode.DebugConfigurationProviderTriggerKind.Initial | vscode.DebugConfigurationProviderTriggerKind.Dynamic));
@@ -72,6 +77,57 @@ export function activate(context: vscode.ExtensionContext) {
 			// this.disableAllServiceExtensions();
 		}
 	}));
+}
+
+const MAX_ADAPTER_LOGS = 10;
+
+class MeadowDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory {
+	constructor(private context: vscode.ExtensionContext) {
+	}
+
+	createDebugAdapterDescriptor(session: vscode.DebugSession): vscode.ProviderResult<vscode.DebugAdapterDescriptor> {
+		try {
+			const hostPath = new MeadowUtil().UtilPath;
+
+			if (!fs.existsSync(hostPath)) {
+				// let VS Code fall back to the program declared in package.json
+				return undefined;
+			}
+
+			const args = [hostPath, '--trace'];
+
+			const logFile = this.createLogFile();
+			if (logFile) {
+				args.push(`--log-file=${logFile}`);
+			}
+
+			return new vscode.DebugAdapterExecutable('dotnet', args);
+		} catch (e) {
+			console.error(`Unable to prepare the Meadow debug adapter log: ${e}`);
+			return undefined;
+		}
+	}
+
+	private createLogFile(): string | undefined {
+		try {
+			const folder = this.context.logUri.fsPath;
+			fs.mkdirSync(folder, { recursive: true });
+
+			// keep the newest logs only
+			const old = fs.readdirSync(folder)
+				.filter(f => f.startsWith('meadow-adapter-') && f.endsWith('.log'))
+				.sort();
+			for (const f of old.slice(0, Math.max(0, old.length - (MAX_ADAPTER_LOGS - 1)))) {
+				try { fs.unlinkSync(path.join(folder, f)); } catch { /* in use or already gone */ }
+			}
+
+			const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+			return path.join(folder, `meadow-adapter-${stamp}.log`);
+		} catch (e) {
+			console.error(`Unable to create the Meadow adapter log file: ${e}`);
+			return undefined;
+		}
+	}
 }
 
 export function deactivate() {
