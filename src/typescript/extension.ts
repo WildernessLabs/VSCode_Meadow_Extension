@@ -5,6 +5,8 @@
 'use strict';
 
 import * as vscode from 'vscode';
+import * as fs from 'fs';
+import * as path from 'path';
 import { MeadowProjectManager } from "./meadow-project-manager";
 import { MeadowConfigurationProvider } from "./meadow-configuration";
 import { MeadowBuildTaskProvider } from './meadow-build-task';
@@ -52,6 +54,16 @@ export function activate(context: vscode.ExtensionContext) {
 	}));
 
 	context.subscriptions.push(vscode.debug.onDidTerminateDebugSession((s) => {
+		if (s.type === "meadow") {
+			// the next build must not reuse this session's debug info, and its property file is no longer needed
+			context.workspaceState.update('currentDebugConfiguration', undefined);
+
+			const propertyFile = s.configuration?.msbuildPropertyFile;
+			if (typeof propertyFile === "string" && path.basename(propertyFile).startsWith("vscode-meadow-")) {
+				fs.unlink(propertyFile, () => { /* already gone is fine */ });
+			}
+		}
+
 		if (s === currentDebugSession) {
 			currentDebugSession = null;
 			// this.reloadStatus.hide();
