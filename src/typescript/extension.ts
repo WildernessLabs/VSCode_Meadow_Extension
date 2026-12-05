@@ -37,6 +37,8 @@ export function activate(context: vscode.ExtensionContext) {
 	// there is nothing to look at when a session misbehaves.
 	context.subscriptions.push(vscode.debug.registerDebugAdapterDescriptorFactory('meadow', new MeadowDebugAdapterFactory(context)));
 
+	context.subscriptions.push(vscode.debug.registerDebugAdapterTrackerFactory('meadow', new MeadowDebugAdapterTrackerFactory(context)));
+
 	const provider = new MeadowConfigurationProvider(context);
 	context.subscriptions.push(vscode.debug.registerDebugConfigurationProvider('meadow', provider, vscode.DebugConfigurationProviderTriggerKind.Initial | vscode.DebugConfigurationProviderTriggerKind.Dynamic));
 
@@ -80,6 +82,45 @@ export function activate(context: vscode.ExtensionContext) {
 }
 
 const MAX_ADAPTER_LOGS = 10;
+
+/**
+ * Tells the user when the adapter process dies on its own. Without this VS Code just ends the session,
+ * and the reason is only in a log file the user does not know about.
+ */
+class MeadowDebugAdapterTrackerFactory implements vscode.DebugAdapterTrackerFactory {
+	constructor(private context: vscode.ExtensionContext) {
+	}
+
+	createDebugAdapterTracker(session: vscode.DebugSession): vscode.ProviderResult<vscode.DebugAdapterTracker> {
+		let disconnectRequested = false;
+
+		const report = async (reason: string) => {
+			const open = 'Open Log Folder';
+			const choice = await vscode.window.showErrorMessage(`The Meadow debug adapter stopped unexpectedly (${reason}). Debugging has ended; the device may need a moment to recover before the next session.`, open);
+			if (choice === open) {
+				vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(this.context.logUri.fsPath));
+			}
+		};
+
+		return {
+			onWillReceiveMessage: (message: any) => {
+				if (message?.command === 'disconnect')
+					disconnectRequested = true;
+			},
+			onError: (error: Error) => {
+				if (!disconnectRequested)
+					report(error?.message ?? 'communication error');
+			},
+			onExit: (code: number | undefined, signal: string | undefined) => {
+				if (disconnectRequested)
+					return; // a normal stop: VS Code ends the adapter right after the disconnect reply
+
+				if ((code !== undefined && code !== 0) || signal)
+					report(signal ? `signal ${signal}` : `exit code ${code}`);
+			}
+		};
+	}
+}
 
 class MeadowDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory {
 	constructor(private context: vscode.ExtensionContext) {

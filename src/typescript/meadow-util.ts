@@ -45,10 +45,13 @@ export class MeadowUtil
 
 		var extPath = thisExtension.extensionPath;
 
+		// NODE_ENV only says which build the extension was bundled as, not which host build is installed, so
+		// prefer the matching one and fall back to the other instead of pointing at a file that is not there
 		const isProduction = process.env.NODE_ENV === "production";
-		const debugOrRelease = isProduction ? "Release" : "Debug";
+		const order = isProduction ? ["Release", "Debug"] : ["Debug", "Release"];
+		const candidates = order.map(c => path.join(extPath, 'src', 'csharp', 'bin', c, 'net8.0', 'meadow-debugging.dll'));
 
-		this.UtilPath = path.join(extPath, 'src', 'csharp', 'bin', debugOrRelease, 'net8.0', 'meadow-debugging.dll');
+		this.UtilPath = candidates.find(p => Fs.existsSync(p)) ?? candidates[0];
 	}
 
 	async RunCommand<TResult>(cmd: string, args: string[] = null, timeoutMs: number = 20000)
