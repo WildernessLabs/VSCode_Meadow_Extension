@@ -23,7 +23,25 @@ export const isWindows = process.platform == "win32";
 export const isMacOS = process.platform == "darwin";
 export const isLinux = process.platform == "linux";
 
+// A small timeline of what the extension saw and did, written next to the adapter log, so a problem with
+// the Debug Console not coming to the front can be read from a tester's files.
+let timelineFile: string | undefined;
+function timeline(message: string) {
+	if (!timelineFile)
+		return;
+	try {
+		fs.appendFileSync(timelineFile, `${new Date().toISOString()} ${message}
+`);
+	} catch { /* logging must never break a session */ }
+}
+
 export function activate(context: vscode.ExtensionContext) {
+	try {
+		fs.mkdirSync(context.logUri.fsPath, { recursive: true });
+		timelineFile = path.join(context.logUri.fsPath, 'meadow-extension-timeline.log');
+		timeline('extension activated');
+	} catch { /* no timeline then */ }
+
 	this.MeadowProjectManager = new MeadowProjectManager(context);
 
 	this.meadowBuildTaskProvider = vscode.tasks.registerTaskProvider(MeadowBuildTaskProvider.MeadowBuildScriptType, new MeadowBuildTaskProvider(context));
@@ -52,12 +70,14 @@ export function activate(context: vscode.ExtensionContext) {
 
 		if (type === "meadow") {
 			currentDebugSession = s;
+			timeline('session started');
 			// Focus the Debug Console when debugging starts
 			// VS Code can reveal another panel (the build task's terminal) after the session starts, so ask again a few
 			// times and stop as soon as the session has ended.
 			for (const delay of [0, 500, 1500, 3000]) {
 				setTimeout(() => {
 					if (currentDebugSession === s) {
+						timeline(`focusing the Debug Console (after ${delay} ms)`);
 						vscode.commands.executeCommand('workbench.debug.action.focusRepl');
 					}
 				}, delay);
@@ -98,6 +118,7 @@ class MeadowDebugAdapterTrackerFactory implements vscode.DebugAdapterTrackerFact
 
 	createDebugAdapterTracker(session: vscode.DebugSession): vscode.ProviderResult<vscode.DebugAdapterTracker> {
 		let disconnectRequested = false;
+		const seenEvents = new Set<string>();
 
 		const report = async (reason: string) => {
 			const open = 'Open Log Folder';
@@ -111,6 +132,16 @@ class MeadowDebugAdapterTrackerFactory implements vscode.DebugAdapterTrackerFact
 			onWillReceiveMessage: (message: any) => {
 				if (message?.command === 'disconnect')
 					disconnectRequested = true;
+				if (message?.type === 'request' && ['initialize', 'launch', 'configurationDone', 'disconnect'].includes(message.command))
+					timeline(`request ${message.command}`);
+			},
+			onDidSendMessage: (message: any) => {
+				if (message?.type === 'response' && ['initialize', 'launch', 'configurationDone'].includes(message.command))
+					timeline(`response ${message.command} success=${message.success}`);
+				else if (message?.type === 'event' && !seenEvents.has(message.event) && ['initialized', 'progressStart', 'progressEnd', 'output', 'stopped'].includes(message.event)) {
+					seenEvents.add(message.event);
+					timeline(`first event ${message.event}`);
+				}
 			},
 			onError: (error: Error) => {
 				if (!disconnectRequested)
