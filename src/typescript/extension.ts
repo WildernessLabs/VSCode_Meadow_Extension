@@ -53,10 +53,15 @@ export function activate(context: vscode.ExtensionContext) {
 		if (type === "meadow") {
 			currentDebugSession = s;
 			// Focus the Debug Console when debugging starts
-			// Small delay ensures the Debug Console panel is fully initialized
-			setTimeout(() => {
-				vscode.commands.executeCommand('workbench.debug.action.focusRepl');
-			}, 500);
+			// VS Code can reveal another panel (the build task's terminal) after the session starts, so ask again a few
+			// times and stop as soon as the session has ended.
+			for (const delay of [0, 500, 1500, 3000]) {
+				setTimeout(() => {
+					if (currentDebugSession === s) {
+						vscode.commands.executeCommand('workbench.debug.action.focusRepl');
+					}
+				}, delay);
+			}
 		}
 	}));
 
