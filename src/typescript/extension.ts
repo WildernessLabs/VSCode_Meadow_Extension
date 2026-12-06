@@ -134,6 +134,19 @@ class MeadowDebugAdapterTrackerFactory implements vscode.DebugAdapterTrackerFact
 					disconnectRequested = true;
 				if (message?.type === 'request' && ['initialize', 'launch', 'configurationDone', 'disconnect'].includes(message.command))
 					timeline(`request ${message.command}`);
+
+				// VS Code only reports the session as started once the launch request is answered, and the adapter
+				// answers it when the deploy is finished (minutes when files changed). Bring the Debug Console up now.
+				if (message?.type === 'request' && message.command === 'launch') {
+					for (const delay of [0, 500, 1500]) {
+						setTimeout(() => {
+							if (!disconnectRequested) {
+								timeline(`focusing the Debug Console from the launch request (after ${delay} ms)`);
+								vscode.commands.executeCommand('workbench.debug.action.focusRepl');
+							}
+						}, delay);
+					}
+				}
 			},
 			onDidSendMessage: (message: any) => {
 				if (message?.type === 'response' && ['initialize', 'launch', 'configurationDone'].includes(message.command))
