@@ -17,6 +17,7 @@
 		"prepublish": "",
 		"vscode:prepublish": "",
 		"webpack": "webpack --mode development",
+		"test": "tsc -p test/tsconfig.json && mocha \"out/tests/test/**/*.test.js\"",
 		"webpack-dev": "webpack --mode development --watch"
 	},
 	"engines": {
