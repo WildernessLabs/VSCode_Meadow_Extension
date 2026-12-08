@@ -1,0 +1,15 @@
+{
+	"compilerOptions": {
+		"module": "commonjs",
+		"moduleResolution": "node",
+		"target": "es2019",
+		"noImplicitAny": false,
+		"skipLibCheck": true,
+		"sourceMap": true,
+		"rootDir": "..",
+		"outDir": "../out/tests",
+		"lib": ["es2019", "dom"],
+		"types": ["mocha", "node"]
+	},
+	"include": ["./**/*.ts"]
+}

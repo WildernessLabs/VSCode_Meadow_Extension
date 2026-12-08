@@ -5,9 +5,12 @@
 'use strict';
 
 import * as vscode from 'vscode';
+import * as fs from 'fs';
+import * as path from 'path';
 import { MeadowProjectManager } from "./meadow-project-manager";
 import { MeadowConfigurationProvider } from "./meadow-configuration";
 import { MeadowBuildTaskProvider } from './meadow-build-task';
+import { MeadowUtil } from './meadow-util';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import * as nls from 'vscode-nls';
 
@@ -15,16 +18,30 @@ const localize = nls.config({ locale: process.env.VSCODE_NLS_CONFIG })();
 
 const meadowConfiguration = vscode.workspace.getConfiguration('meadow');
 
-let meadowProgressBar: any = null;
-
-let progressResolver;
-
 var currentDebugSession: vscode.DebugSession;
 export const isWindows = process.platform == "win32";
 export const isMacOS = process.platform == "darwin";
 export const isLinux = process.platform == "linux";
 
+// A small timeline of what the extension saw and did, written next to the adapter log, so a problem with
+// the Debug Console not coming to the front can be read from a tester's files.
+let timelineFile: string | undefined;
+function timeline(message: string) {
+	if (!timelineFile)
+		return;
+	try {
+		fs.appendFileSync(timelineFile, `${new Date().toISOString()} ${message}
+`);
+	} catch { /* logging must never break a session */ }
+}
+
 export function activate(context: vscode.ExtensionContext) {
+	try {
+		fs.mkdirSync(context.logUri.fsPath, { recursive: true });
+		timelineFile = path.join(context.logUri.fsPath, 'meadow-extension-timeline.log');
+		timeline('extension activated');
+	} catch { /* no timeline then */ }
+
 	this.MeadowProjectManager = new MeadowProjectManager(context);
 
 	this.meadowBuildTaskProvider = vscode.tasks.registerTaskProvider(MeadowBuildTaskProvider.MeadowBuildScriptType, new MeadowBuildTaskProvider(context));
@@ -34,24 +51,11 @@ export function activate(context: vscode.ExtensionContext) {
 		'extension.meadow.startSession',
 		config => startSession(config)));
 
-	context.subscriptions.push(vscode.commands.registerCommand(
-		'extension.meadow.updateProgressBar',
-			(data) => {
-			const { fileName, percentage } = data;
-			console.log("Starting progress bar for ${fileName}");
-			meadowProgressBar = vscode.window.withProgress({
-				location: vscode.ProgressLocation.Notification,
-				title: "Transferring ${fileName}",
-				cancellable: false
-			},
-			async (progress) => {
-				return new Promise(resolve => {
-					progressResolver = resolve;  // Store resolver to mark progress completion
-					updateProgress(progress, fileName, percentage);
-				});
-			});
-		})
-	);
+	// Start the adapter with a log file of its own: VS Code throws away the adapter's stderr, so without this
+	// there is nothing to look at when a session misbehaves.
+	context.subscriptions.push(vscode.debug.registerDebugAdapterDescriptorFactory('meadow', new MeadowDebugAdapterFactory(context)));
+
+	context.subscriptions.push(vscode.debug.registerDebugAdapterTrackerFactory('meadow', new MeadowDebugAdapterTrackerFactory(context)));
 
 	const provider = new MeadowConfigurationProvider(context);
 	context.subscriptions.push(vscode.debug.registerDebugConfigurationProvider('meadow', provider, vscode.DebugConfigurationProviderTriggerKind.Initial | vscode.DebugConfigurationProviderTriggerKind.Dynamic));
@@ -66,12 +70,32 @@ export function activate(context: vscode.ExtensionContext) {
 
 		if (type === "meadow") {
 			currentDebugSession = s;
+			timeline('session started');
 			// Focus the Debug Console when debugging starts
-			vscode.commands.executeCommand('workbench.debug.action.focusRepl');
+			// VS Code can reveal another panel (the build task's terminal) after the session starts, so ask again a few
+			// times and stop as soon as the session has ended.
+			for (const delay of [0, 500, 1500, 3000]) {
+				setTimeout(() => {
+					if (currentDebugSession === s) {
+						timeline(`focusing the Debug Console (after ${delay} ms)`);
+						vscode.commands.executeCommand('workbench.debug.action.focusRepl');
+					}
+				}, delay);
+			}
 		}
 	}));
 
 	context.subscriptions.push(vscode.debug.onDidTerminateDebugSession((s) => {
+		if (s.type === "meadow") {
+			// the next build must not reuse this session's debug info, and its property file is no longer needed
+			context.workspaceState.update('currentDebugConfiguration', undefined);
+
+			const propertyFile = s.configuration?.msbuildPropertyFile;
+			if (typeof propertyFile === "string" && path.basename(propertyFile).startsWith("vscode-meadow-")) {
+				fs.unlink(propertyFile, () => { /* already gone is fine */ });
+			}
+		}
+
 		if (s === currentDebugSession) {
 			currentDebugSession = null;
 			// this.reloadStatus.hide();
@@ -82,15 +106,118 @@ export function activate(context: vscode.ExtensionContext) {
 	}));
 }
 
-// Function to update progress dynamically
-function updateProgress(progress, fileName, percentage) {
-    progress.report({ increment: percentage, message: "Transferring ${fileName}" });
+const MAX_ADAPTER_LOGS = 10;
 
-    // Optionally complete the progress bar when 100% is reached
-    if (percentage >= 100 && progressResolver) {
-        progressResolver();  // Ends the progress bar
-        console.log("File transfer complete: ${fileName}");
-    }
+/**
+ * Tells the user when the adapter process dies on its own. Without this VS Code just ends the session,
+ * and the reason is only in a log file the user does not know about.
+ */
+class MeadowDebugAdapterTrackerFactory implements vscode.DebugAdapterTrackerFactory {
+	constructor(private context: vscode.ExtensionContext) {
+	}
+
+	createDebugAdapterTracker(session: vscode.DebugSession): vscode.ProviderResult<vscode.DebugAdapterTracker> {
+		let disconnectRequested = false;
+		const seenEvents = new Set<string>();
+
+		const report = async (reason: string) => {
+			const open = 'Open Log Folder';
+			const choice = await vscode.window.showErrorMessage(`The Meadow debug adapter stopped unexpectedly (${reason}). Debugging has ended; the device may need a moment to recover before the next session.`, open);
+			if (choice === open) {
+				vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(this.context.logUri.fsPath));
+			}
+		};
+
+		return {
+			onWillReceiveMessage: (message: any) => {
+				if (message?.command === 'disconnect')
+					disconnectRequested = true;
+				if (message?.type === 'request' && ['initialize', 'launch', 'configurationDone', 'disconnect'].includes(message.command))
+					timeline(`request ${message.command}`);
+
+				// VS Code only reports the session as started once the launch request is answered, and the adapter
+				// answers it when the deploy is finished (minutes when files changed). Bring the Debug Console up now.
+				if (message?.type === 'request' && message.command === 'launch') {
+					for (const delay of [0, 500, 1500]) {
+						setTimeout(() => {
+							if (!disconnectRequested) {
+								timeline(`focusing the Debug Console from the launch request (after ${delay} ms)`);
+								vscode.commands.executeCommand('workbench.debug.action.focusRepl');
+							}
+						}, delay);
+					}
+				}
+			},
+			onDidSendMessage: (message: any) => {
+				if (message?.type === 'response' && ['initialize', 'launch', 'configurationDone'].includes(message.command))
+					timeline(`response ${message.command} success=${message.success}`);
+				else if (message?.type === 'event' && !seenEvents.has(message.event) && ['initialized', 'progressStart', 'progressEnd', 'output', 'stopped'].includes(message.event)) {
+					seenEvents.add(message.event);
+					timeline(`first event ${message.event}`);
+				}
+			},
+			onError: (error: Error) => {
+				if (!disconnectRequested)
+					report(error?.message ?? 'communication error');
+			},
+			onExit: (code: number | undefined, signal: string | undefined) => {
+				if (disconnectRequested)
+					return; // a normal stop: VS Code ends the adapter right after the disconnect reply
+
+				if ((code !== undefined && code !== 0) || signal)
+					report(signal ? `signal ${signal}` : `exit code ${code}`);
+			}
+		};
+	}
+}
+
+class MeadowDebugAdapterFactory implements vscode.DebugAdapterDescriptorFactory {
+	constructor(private context: vscode.ExtensionContext) {
+	}
+
+	createDebugAdapterDescriptor(session: vscode.DebugSession): vscode.ProviderResult<vscode.DebugAdapterDescriptor> {
+		try {
+			const hostPath = new MeadowUtil().UtilPath;
+
+			if (!fs.existsSync(hostPath)) {
+				// let VS Code fall back to the program declared in package.json
+				return undefined;
+			}
+
+			const args = [hostPath, '--trace'];
+
+			const logFile = this.createLogFile();
+			if (logFile) {
+				args.push(`--log-file=${logFile}`);
+			}
+
+			return new vscode.DebugAdapterExecutable('dotnet', args);
+		} catch (e) {
+			console.error(`Unable to prepare the Meadow debug adapter log: ${e}`);
+			return undefined;
+		}
+	}
+
+	private createLogFile(): string | undefined {
+		try {
+			const folder = this.context.logUri.fsPath;
+			fs.mkdirSync(folder, { recursive: true });
+
+			// keep the newest logs only
+			const old = fs.readdirSync(folder)
+				.filter(f => f.startsWith('meadow-adapter-') && f.endsWith('.log'))
+				.sort();
+			for (const f of old.slice(0, Math.max(0, old.length - (MAX_ADAPTER_LOGS - 1)))) {
+				try { fs.unlinkSync(path.join(folder, f)); } catch { /* in use or already gone */ }
+			}
+
+			const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+			return path.join(folder, `meadow-adapter-${stamp}.log`);
+		} catch (e) {
+			console.error(`Unable to create the Meadow adapter log file: ${e}`);
+			return undefined;
+		}
+	}
 }
 
 export function deactivate() {
