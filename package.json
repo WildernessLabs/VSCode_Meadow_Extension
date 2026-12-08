@@ -17,6 +17,7 @@
 		"prepublish": "",
 		"vscode:prepublish": "",
 		"webpack": "webpack --mode development",
+		"test": "tsc -p test/tsconfig.json && mocha \"out/tests/test/**/*.test.js\"",
 		"webpack-dev": "webpack --mode development --watch"
 	},
 	"engines": {
@@ -178,6 +179,36 @@
 								"type": "string",
 								"description": "%meadow.launch.projectConfiguration.description%",
 								"default": "undefined"
+							},
+							"serial": {
+								"type": "string",
+								"description": "%meadow.launch.serial.description%"
+							},
+							"deviceInfo": {
+								"type": "object",
+								"description": "%meadow.launch.deviceInfo.description%",
+								"properties": {
+									"name": { "type": "string" },
+									"serial": { "type": "string" }
+								}
+							},
+							"debugPort": {
+								"type": "number",
+								"description": "%meadow.launch.debugPort.description%"
+							},
+							"msbuildPropertyFile": {
+								"type": "string",
+								"description": "%meadow.launch.msbuildPropertyFile.description%"
+							},
+							"skipDeploy": {
+								"type": "boolean",
+								"default": false,
+								"description": "%meadow.launch.skipDeploy.description%"
+							},
+							"allowMethodEvaluation": {
+								"type": "boolean",
+								"default": false,
+								"description": "%meadow.launch.allowMethodEvaluation.description%"
 							}
 						}
 					}
@@ -209,6 +240,36 @@
 								"type": "string",
 								"description": "%meadow.launch.projectConfiguration.description%",
 								"default": "undefined"
+							},
+							"serial": {
+								"type": "string",
+								"description": "%meadow.launch.serial.description%"
+							},
+							"deviceInfo": {
+								"type": "object",
+								"description": "%meadow.launch.deviceInfo.description%",
+								"properties": {
+									"name": { "type": "string" },
+									"serial": { "type": "string" }
+								}
+							},
+							"debugPort": {
+								"type": "number",
+								"description": "%meadow.launch.debugPort.description%"
+							},
+							"msbuildPropertyFile": {
+								"type": "string",
+								"description": "%meadow.launch.msbuildPropertyFile.description%"
+							},
+							"skipDeploy": {
+								"type": "boolean",
+								"default": false,
+								"description": "%meadow.launch.skipDeploy.description%"
+							},
+							"allowMethodEvaluation": {
+								"type": "boolean",
+								"default": false,
+								"description": "%meadow.launch.allowMethodEvaluation.description%"
 							}
 						}
 					}

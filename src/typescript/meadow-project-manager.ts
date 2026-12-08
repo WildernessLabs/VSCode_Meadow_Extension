@@ -80,27 +80,52 @@ export class MeadowProjectManager {
 
 		watcher.onDidChange(changedFileUri => this.parseProject(changedFileUri));
 		watcher.onDidCreate(createdFileUri => this.parseProject(createdFileUri));
-		watcher.onDidDelete(deletedFileUri => this.parseProject(deletedFileUri));
+		watcher.onDidDelete(deletedFileUri => this.removeProject(deletedFileUri));
 	}
 
+	// A single project file changed: update just that entry (the other projects must stay in the list).
 	async parseProject(projectUri: vscode.Uri): Promise<void> {
-		const projects:vscode.Uri[] = [ projectUri ];
+		try {
+			var msbProjInfo = await MSBuildProjectInfo.fromProject(projectUri);
 
-		await this.parseProjects(projects);
+			this.StartupProjects = (this.StartupProjects ?? []).filter(p => p.Path !== projectUri.fsPath);
+			if (MeadowProjectManager.getIsSupportedProject(msbProjInfo)) {
+				this.StartupProjects.push(msbProjInfo);
+			}
+		} catch (e) {
+			// the file may be half written or gone; keep the previous state
+			console.error(`Unable to parse '${projectUri.fsPath}': ${e}`);
+			return;
+		}
+
+		this.projectsChanged();
 	}
 
+	removeProject(projectUri: vscode.Uri): void {
+		this.StartupProjects = (this.StartupProjects ?? []).filter(p => p.Path !== projectUri.fsPath);
+		this.projectsChanged();
+	}
+
+	// Full scan (startup).
 	async parseProjects(projectUris: vscode.Uri[]): Promise<void> {
 		this.StartupProjects = new Array<MSBuildProjectInfo>();
 
 		for (var p of projectUris) {
-					
-			var msbProjInfo = await MSBuildProjectInfo.fromProject(p);
+			try {
+				var msbProjInfo = await MSBuildProjectInfo.fromProject(p);
 
-			if (MeadowProjectManager.getIsSupportedProject(msbProjInfo)) {
-				this.StartupProjects.push(msbProjInfo);
+				if (MeadowProjectManager.getIsSupportedProject(msbProjInfo)) {
+					this.StartupProjects.push(msbProjInfo);
+				}
+			} catch (e) {
+				console.error(`Unable to parse '${p.fsPath}': ${e}`);
 			}
 		}
 
+		this.projectsChanged();
+	}
+
+	private projectsChanged(): void {
 		// Determine if meadow projects found at all
 		this.HasSupportedProjects = (this.StartupProjects?.length ?? 0) > 0;
 
@@ -125,6 +150,8 @@ export class MeadowProjectManager {
 
 	setupMenus(hasSupportedProjects: boolean)
 	{
+		const firstSetup = !this.isMenuSetup;
+
 		if (!this.isMenuSetup)
 		{
 			this.extensionContext.subscriptions.push(vscode.commands.registerCommand("meadow.selectProject", () => this.selectStartupProject(true), this));
@@ -142,8 +169,11 @@ export class MeadowProjectManager {
 		}
 
 		this.updateProjectStatus();
-		MeadowProjectManager.refreshDeviceList();
-		
+
+		// scanning for devices starts a helper process, so only do it once and not on every project file change
+		if (firstSetup)
+			MeadowProjectManager.refreshDeviceList();
+
 		if (!hasSupportedProjects) {
 			this.projectStatusBarItem.hide();
 			this.buildConfigurationStatusBarItem.hide();
@@ -266,9 +296,20 @@ export class MeadowProjectManager {
 		}, async (progress) => {
 			
 			progress.report({  increment: 0 });
-			MeadowProjectManager.Shared.meadowDevices = await util.GetDevices();
+			try {
+				MeadowProjectManager.Shared.meadowDevices = await util.GetDevices() ?? [];
+			} catch (e) {
+				MeadowProjectManager.Shared.meadowDevices = [];
+				vscode.window.showErrorMessage(`Unable to list Meadow devices: ${e.message ?? e}`);
+			}
 			progress.report({ increment: 100 });
 		});
+
+		// a previously selected device that is no longer attached must not be used
+		const selected = MeadowProjectManager.Shared.StartupInfo.Device;
+		if (selected && !MeadowProjectManager.Shared.meadowDevices.some(d => d.serial === selected.serial)) {
+			MeadowProjectManager.Shared.StartupInfo.Device = undefined;
+		}
 
 		if (MeadowProjectManager.Shared.meadowDevices.length > 1) {
 			if (showPicker) {
@@ -330,14 +371,11 @@ export class MeadowProjectManager {
 		await MeadowProjectManager.Shared.showDevicePicker(false);
 
 		this.launchConfiguration = vscode.workspace.getConfiguration('launch');
-		var configurations = this.launchConfiguration.get('configurations', []);
-		if (this.savedConfigurations === undefined) {
-			if (configurations != undefined) {
-				this.savedConfigurations = configurations;
-			}
-		}
 
-		configurations = [];
+		// keep every configuration the user wrote; only the per-device ones we generated (they carry deviceInfo) are replaced
+		var configurations = (this.launchConfiguration.get('configurations', []) as any[]).filter(c => !c || !c["deviceInfo"]);
+		var userConfigurationCount = configurations.length;
+
 		MeadowProjectManager.Shared.meadowDevices.forEach(item => {
 			// check if device is already part of the list before adding it
 			if (!configurations.some(c => c["name"] === item.name)) {
@@ -352,7 +390,7 @@ export class MeadowProjectManager {
 			}
 		});
 
-		if (configurations.length > 0) {
+		if (configurations.length > userConfigurationCount) {
 			this.launchConfiguration.update('configurations', configurations, false).then(() =>
 				vscode.window.showInformationMessage('Device List Updated!')
 			);
@@ -360,7 +398,13 @@ export class MeadowProjectManager {
 	}
 
 	public static async resetLaunchConfigurations() {
-		this.launchConfiguration.update('configurations', this.savedConfigurations, false);
+		// remove only the per-device configurations we generated, leaving anything the user added or edited since
+		if (!this.launchConfiguration) {
+			return;
+		}
+
+		var configurations = (this.launchConfiguration.get('configurations', []) as any[]).filter(c => !c || !c["deviceInfo"]);
+		await this.launchConfiguration.update('configurations', configurations, false);
 	}
 
 	public async toggleBuildConfiguration()

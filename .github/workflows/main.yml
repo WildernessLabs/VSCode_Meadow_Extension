@@ -101,6 +101,11 @@ jobs:
         npm install -D ts-loader
         npm run webpack
 
+    - name: Run unit tests
+      run: |
+        cd main
+        npm test
+
     - if: ${{ github.ref != 'refs/heads/main' }}
       name: Build Pre-Release VSIX on non main branch
       run: |
