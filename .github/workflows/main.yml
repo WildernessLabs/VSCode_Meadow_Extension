@@ -1,6 +1,6 @@
 name: VSCode Extension
 env:
-  IDE_TOOLS_RELEASE_VERSION: 2.2.0
+  IDE_TOOLS_RELEASE_VERSION: 3.0.0
 
 on:
   push:
@@ -15,50 +15,63 @@ jobs:
   build-vscode:
     runs-on: windows-latest
     name: Build VSCode Extension
-    
+
     steps:
     - name: Checkout current repo
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         path: main
+
+    - name: Checkout Meadow.Debugging side-by-side
+      uses: actions/checkout@v7
+      with:
+        repository: WildernessLabs/Meadow.Debugging
+        path: Meadow.Debugging
+        ref: main
         submodules: true
 
-    - if: ${{ github.ref == 'refs/heads/main' }}
-      name: Checkout Meadow.CLI.Core side-by-side
-      uses: actions/checkout@v4
+    - name: Checkout Meadow.CLI side-by-side
+      uses: actions/checkout@v7
       with:
         repository: WildernessLabs/Meadow.CLI
         path: Meadow.CLI
-        ref: main
-
-    - if: ${{ github.ref != 'refs/heads/main' }}
-      name: Checkout Meadow.CLI.Core side-by-side
-      uses: actions/checkout@v4
-      with:
-        repository: WildernessLabs/Meadow.CLI
-        path: Meadow.CLI
-        ref: develop
+        ref: meadow-3.0
 
     - name: Checkout Meadow.Contracts side-by-side
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         repository: WildernessLabs/Meadow.Contracts
         path: Meadow.Contracts
         ref: develop
 
-    - name: Setup .NET 8.0.x
-      uses: actions/setup-dotnet@v4
+    - name: Checkout Meadow.Units side-by-side
+      uses: actions/checkout@v7
+      with:
+        repository: WildernessLabs/Meadow.Units
+        path: Meadow.Units
+        ref: develop
+
+    - name: Checkout Meadow.Logging side-by-side
+      uses: actions/checkout@v7
+      with:
+        repository: WildernessLabs/Meadow.Logging
+        path: Meadow.Logging
+        ref: develop
+
+    - name: Setup .NET '8.0.x'
+      uses: actions/setup-dotnet@v6
       with:
         dotnet-version: | 
           8.0.x
-  
-    - name: Setup Nuget
-      uses: Nuget/setup-nuget@v2
+          10.0.x
 
-    - name: Setup Node.js 20
-      uses: actions/setup-node@v4
+    - name: Setup Nuget
+      uses: nuget/setup-nuget@v3
+
+    - name: Setup Node.js 24
+      uses: actions/setup-node@v7
       with:
-        node-version: 20
+        node-version: 24
 
     - name: Install vsce
       run: |
@@ -68,7 +81,6 @@ jobs:
     - name: Install FallBack Sources
       run: |
         nuget install Microsoft.SymbolStore -Version 1.0.411401 -FallbackSource "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-tools/nuget/v3/index.json"
-      # May not be needed for now, but keeping it around nuget install Microsoft.FileFormats -Version 1.0.411401 -FallbackSource "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-tools/nuget/v3/index.json"
 
     - if: ${{ github.event_name == 'workflow_dispatch' }}
       name: Update VSCode Version Numbers
@@ -77,13 +89,10 @@ jobs:
         $newcontent = $content -replace '"version": "1.*",', '"version": "${{ENV.IDE_TOOLS_RELEASE_VERSION}}",'
         $newcontent | Set-Content main/package.json
 
-    - name: Restore VSCode Extension dependencies
+    - name: Build Meadow.Debugging
       run: |
-        dotnet restore main/src/csharp/VSCodeMeadow.csproj -p:Configuration=Debug -v:diag -bl:restore.binlog
-
-    - name: Build VSCode Extension
-      id: VSCode-Extension
-      run: dotnet build main/src/csharp/VSCodeMeadow.csproj -p:Configuration=Debug -v:diag -bl:build.binlog
+        dotnet restore Meadow.Debugging/Meadow.Debugging.sln
+        dotnet build Meadow.Debugging/Meadow.Debugging.sln -c Debug --no-restore -p:TargetIDE=vscode
 
     - name: Build WebPack
       run: |
@@ -91,6 +100,11 @@ jobs:
         npm install -g webpack
         npm install -D ts-loader
         npm run webpack
+
+    - name: Run unit tests
+      run: |
+        cd main
+        npm test
 
     - if: ${{ github.ref != 'refs/heads/main' }}
       name: Build Pre-Release VSIX on non main branch
@@ -105,21 +119,14 @@ jobs:
         vsce package
 
     - name: Upload VSIX Artifacts
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: VSCodeMeadow.vsix.${{ ENV.IDE_TOOLS_RELEASE_VERSION }}
         path: 'main/*.vsix'
-
-    - name: Upload Binlog Artifacts
-      if: always()
-      uses: actions/upload-artifact@v4
-      with:
-        name: BinLogs
-        path: '**/*.binlog'
 
     - if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
       name: Publish VSCode Extension
       run: |
         cd main
-        
+
         vsce publish -p ${{ secrets.MARKETPLACE_PUBLISH_PAT }}

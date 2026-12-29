@@ -103,6 +103,10 @@ export class MeadowConfigurationProvider implements vscode.DebugConfigurationPro
 			}
 		}
 
+		// show the Debug Console as soon as the session starts so the deployment log is visible
+		if (!config['internalConsoleOptions'])
+			config['internalConsoleOptions'] = 'openOnSessionStart';
+
 		this.extensionContext.workspaceState.update('currentDebugConfiguration', config)
 
 		return config;

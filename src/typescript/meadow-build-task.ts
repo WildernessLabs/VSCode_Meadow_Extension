@@ -61,10 +61,10 @@ export class MeadowBuildTaskProvider implements vscode.TaskProvider {
 
 	private getTask(command:string, target: string, flags: string[], definition?: MeadowBuildTaskDefinition): vscode.Task{
 
+		// The debug configuration is only cleared when the debug session ends (see extension.ts). Clearing it here
+		// raced with VS Code listing tasks: any call to provideTasks between resolving the launch configuration
+		// and running the pre-launch build wiped it, so the build never wrote the property file the adapter needs.
 		var debugConfig = this.extensionContext.workspaceState.get('currentDebugConfiguration') as MeadowConfiguration
-		// Clear out the set debug info for the next time this provider is called
-		// which may not be for a debug session
-		this.extensionContext.workspaceState.update('currentDebugConfiguration', undefined)
 
 		const configuration = this.extensionContext.workspaceState.get('csharpBuildConfiguration', 'Debug');
 
